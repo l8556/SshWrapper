@@ -142,6 +142,25 @@ def test_channel(server, ssh, capsys):
         ssh.channel.exec_command('ls')
 
 
+def test_channel_open_is_repeated_until_the_timeout(server, ssh, monkeypatch, fast_retry):
+    invoke_shell, errors = ssh.connection.client.invoke_shell, [paramiko.SSHException('[/busy]')]
+
+    def busy():
+        if errors:
+            raise errors.pop()
+        return invoke_shell()
+
+    monkeypatch.setattr(ssh.connection.client, 'invoke_shell', busy)
+    with ssh.channel as channel:
+        assert not channel.closed
+    assert channel.closed
+
+    errors.append(paramiko.SSHException('busy'))
+    ssh.channel.server.connection_timeout = 0
+    with pytest.raises(SshException, match='busy'):
+        ssh.channel.open()
+
+
 def test_channel_closed_by_the_server(server, ssh):
     server.shell = lambda channel: channel.close()
     ssh.channel.open()

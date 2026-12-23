@@ -1,4 +1,6 @@
 # -*- coding: utf-8 -*-
+from unittest.mock import Mock
+
 import paramiko
 import pytest
 
@@ -40,6 +42,20 @@ def test_download_dir(server, sftp, tmp_path):
     assert (tmp_path / 'local' / 'a.csv').read_bytes() == b'a'
     assert (tmp_path / 'local' / 'nested' / 'b.csv').read_bytes() == b'b'
     assert (tmp_path / 'local' / 'nested' / 'empty').is_dir()
+
+
+def test_download(server, sftp, tmp_path):
+    (server.root / 'report').mkdir()
+    (server.root / 'report' / 'a.csv').write_bytes(b'a')
+    sftp.download('/report', str(tmp_path / 'report'))
+    sftp.download('/report/a.csv', str(tmp_path / 'b.csv'))
+    assert (tmp_path / 'report' / 'a.csv').read_bytes() == (tmp_path / 'b.csv').read_bytes() == b'a'
+
+
+def test_error_of_a_download_that_wrote_nothing(sftp, tmp_path, monkeypatch):
+    monkeypatch.setattr(sftp.client, 'get', Mock(side_effect=OSError('No space left')))
+    with pytest.raises(OSError, match='No space left'):
+        sftp.download_file('/file.txt', tmp_path / 'file.txt')
 
 
 def test_download_dir_errors(server, sftp, tmp_path):
@@ -111,6 +127,14 @@ def test_own_connection_is_closed(server, server_data):
     assert not sftp.connection.connection_check()
     with pytest.raises(SftpExceptions):
         sftp.download('/file.txt', 'file.txt')
+
+
+def test_connection_is_closed_when_sftp_does_not_start(server, server_data, monkeypatch):
+    monkeypatch.setattr(paramiko.SSHClient, 'open_sftp', lambda _: (_ for _ in ()).throw(paramiko.SSHException))
+    sftp = Sftp(server_data)
+    with pytest.raises(paramiko.SSHException):
+        sftp.connect()
+    assert not sftp.connection.connection_check()
 
 
 def test_shared_connection_stays_open(server, server_data):
