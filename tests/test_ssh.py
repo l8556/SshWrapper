@@ -50,9 +50,14 @@ def test_undecodable_output(server, ssh):
     assert (output.stdout, output.stderr) == ('ok \\xff\\xfe', '\\xd0')
 
 
-def test_link_lost_during_a_command(server, ssh):
+@pytest.mark.parametrize('before_the_crash', [
+    lambda channel: channel.sendall(b'started'),
+    lambda channel: channel.shutdown_write(),  # `cmd > log 2>&1`: the streams end long before the command
+    lambda channel: channel.send_exit_status(0),  # the rest of the output is lost
+])
+def test_link_lost_during_a_command(server, ssh, before_the_crash):
     def crash(channel):
-        channel.sendall(b'started')
+        before_the_crash(channel)
         time.sleep(0.2)
         server.drop()
 
@@ -105,6 +110,22 @@ def test_wait_execute_service_when_systemctl_fails(server, ssh):
     server.commands['broken'] = (b'', b'Failed to retrieve unit state: Connection timed out\n', 1)
     with pytest.raises(SshException, match='Connection timed out'):
         ssh.wait_execute_service('my.service', status_bar=False, interval=0.01)
+
+
+def test_wait_execute_service_names_the_lost_link(server, ssh):
+    server.commands['systemctl is-active my.service'] = lambda channel: server.drop()
+    with pytest.raises(SshException, match='Connection lost'):
+        ssh.wait_execute_service('my.service', status_bar=False)
+
+
+def test_channel_opens_again_after_a_reconnect(server, ssh, capsys):
+    server.shell = lambda channel: channel.sendall(b'hello')
+    for _ in range(2):
+        ssh.channel.open()
+        ssh.channel.exec_command('ls', stdout=True)
+        assert 'hello' in capsys.readouterr().out
+        ssh.close()
+        ssh.connect()
 
 
 def test_channel(server, ssh, capsys):

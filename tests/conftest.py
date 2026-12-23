@@ -98,7 +98,7 @@ class _Session(paramiko.ServerInterface):
     @staticmethod
     def _start(target, *args):
         # The reply to the request leaves after this method returns, the process must not outrun it
-        threading.Timer(0.02, target, args).start()
+        threading.Timer(0.05, target, args).start()
         return True
 
 
@@ -161,6 +161,10 @@ class SshServer:
             transport.sock.close()
 
     def close(self):
+        try:
+            self.sock.shutdown(socket.SHUT_RDWR)  # Linux: a blocked accept() keeps a closed socket listening
+        except OSError:  # Windows: refused for a listening socket, close() is enough
+            pass
         self.sock.close()
         for transport in self.transports:
             transport.close()

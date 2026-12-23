@@ -12,6 +12,7 @@ from .logger import log_out
 
 class Connection:
     keepalive_interval: int = 15
+    attempt_timeout: int = 30
 
     def __init__(self, server_data: ServerData):
         self.server = server_data
@@ -29,7 +30,12 @@ class Connection:
             # AutoAddPolicy keeps the key of a failed attempt, a machine on its first boot can still replace it
             self.client.get_host_keys().clear()
             try:
-                self.client.connect(self.server.ip, username=self.server.username, password=self.server.password)
+                self.client.connect(
+                    self.server.ip,
+                    username=self.server.username,
+                    password=self.server.password,
+                    timeout=self.attempt_timeout  # paramiko waits forever for a machine that froze during the handshake
+                )
                 # Without it a command waits forever for the output of a machine that crashed or lost the network
                 self.client.get_transport().set_keepalive(self.keepalive_interval)
                 return

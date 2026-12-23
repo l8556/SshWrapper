@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 import os
+import shutil
 import stat
 from functools import wraps
 from os.path import exists, basename
@@ -180,7 +181,11 @@ class Sftp:
         partial = f'{local}.part'
         try:
             self.client.get(remotepath=remote, localpath=partial)
-            os.replace(partial, local)
+            try:
+                os.replace(partial, local)
+            except PermissionError:  # Windows does not replace a file that another program reads, but can overwrite it
+                shutil.copyfile(partial, local)
+                os.remove(partial)
         except BaseException:
             if exists(partial):
                 os.remove(partial)

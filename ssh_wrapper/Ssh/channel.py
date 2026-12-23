@@ -61,6 +61,9 @@ class Channel:
 
         :raises SshException: If the connection is not created or the channel has not opened in time.
         """
+        if self.ssh_channel and self.ssh_channel.closed:
+            self.ssh_channel = None
+
         start_time = time.time()
         while self.ssh_channel is None:
             transport = self.client.get_transport()

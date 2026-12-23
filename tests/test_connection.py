@@ -1,7 +1,9 @@
 # -*- coding: utf-8 -*-
 import socket
+import threading
 import time
 
+import paramiko
 import pytest
 from paramiko import ECDSAKey
 
@@ -67,6 +69,25 @@ def test_error_names_the_reason_when_the_server_hangs_up(server, server_data):
     server_data.connection_timeout = 0
     with pytest.raises(SshException, match='the server closed the connection'):
         Ssh(server_data).connect()
+
+
+class _FrozenTransport(paramiko.Transport):
+    def _parse_kex_init(self, m):
+        time.sleep(5)
+
+
+def test_machine_frozen_during_the_handshake(server, server_data, monkeypatch):
+    def freeze(client):
+        transport = _FrozenTransport(client)
+        transport.add_server_key(server.host_key)
+        transport.start_server(event=threading.Event())
+
+    server.breakers = [freeze]
+    monkeypatch.setattr(Connection, 'attempt_timeout', 1)
+    start = time.monotonic()
+    with Ssh(server_data) as ssh:
+        assert ssh.connection.connection_check()
+    assert time.monotonic() - start < 5
 
 
 def test_changed_host_key_fails_at_once(server, server_data, tmp_path):

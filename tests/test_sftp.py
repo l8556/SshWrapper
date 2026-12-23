@@ -62,6 +62,16 @@ def test_failed_download_keeps_the_local_file(server, sftp, tmp_path):
     assert [(path.name, path.read_bytes()) for path in local.parent.iterdir()] == [('report.csv', b'old')]
 
 
+def test_download_over_a_file_open_in_another_program(server, sftp, tmp_path):
+    (server.root / 'report.csv').write_bytes(b'new')
+    local = tmp_path / 'report.csv'
+    local.write_bytes(b'old')
+    with open(local, 'rb'):
+        sftp.download_file('/report.csv', local)
+    assert local.read_bytes() == b'new'
+    assert not (tmp_path / 'report.csv.part').exists()
+
+
 def test_link_lost_during_a_directory_download(server, sftp, tmp_path, monkeypatch):
     (server.root / 'report').mkdir()
     (server.root / 'report' / 'a.csv').write_bytes(b'a')

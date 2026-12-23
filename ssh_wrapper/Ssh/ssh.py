@@ -106,8 +106,11 @@ class Ssh:
             exit_code=_stdout.channel.recv_exit_status()
         )
 
-        # A process killed by a signal has no exit code either, but its server closes the streams first
-        if output.exit_code == -1 and not _stdout.channel.eof_received:
+        # paramiko answers the CLOSE of a live server with EOF, a dead link closes the channel without it.
+        # The exit code alone does not tell: a process killed by a signal has none either
+        channel = _stdout.channel
+        link_lost = channel.closed and not channel.eof_sent
+        if link_lost and (output.exit_code == -1 or not channel.eof_received):
             raise SshException(
                 f'|{self.server.custom_name}|{self.server.ip}| Connection lost while executing: {command}'
             )
@@ -155,7 +158,7 @@ class Ssh:
             print(
                 f"[blue]{'-' * 90}\n|INFO| Service {service_name} log:\n"
                 f"{'-' * 90}\n\n{escape(self.get_service_log(service_name, 1000))}\n{'-' * 90}"
-            ) if stdout else None
+            ) if stdout and self.connection.connection_check() else None
 
     def _service_state(self, service_name: str) -> str:
         output = self.exec_command(f'systemctl is-active {service_name}', stdout=False, stderr=False)
