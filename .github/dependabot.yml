@@ -15,8 +15,3 @@ updates:
     allow:
       - dependency-type: direct
       - dependency-type: indirect
-  - package-ecosystem: gitsubmodule
-    directory: "/"
-    schedule:
-      interval: "daily"
-    open-pull-requests-limit: 10

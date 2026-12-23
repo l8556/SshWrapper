@@ -4,6 +4,7 @@ from functools import wraps
 
 import paramiko
 from paramiko.client import SSHClient
+from rich.markup import escape
 
 from ..data import ServerData
 from ..logger import log_out
@@ -57,16 +58,24 @@ class Channel:
     def open(self):
         """
         Opens the SSH channel.
+
+        :raises SshException: If the connection is not created or the channel has not opened in time.
         """
         start_time = time.time()
-        while (time.time() - start_time) < self.server.connection_timeout and self.ssh_channel is None:
+        while self.ssh_channel is None:
+            transport = self.client.get_transport()
+            if transport is None or not transport.is_active():
+                raise SshException("Connection is not created")
+
             try:
                 self.ssh_channel = self.client.invoke_shell()
 
             except paramiko.SSHException as e:
-                log_out(f'SSH error: {e}. Waiting and retrying...', self.server, log_type='error')
+                if time.time() - start_time >= self.server.connection_timeout:
+                    raise SshException(f'Ssh channel is not opened: {e}') from e
+
+                log_out(f'SSH error: {escape(str(e))}. Waiting and retrying...', self.server, log_type='error')
                 time.sleep(1)
-                continue
 
     @connected_channel_only
     def exec_command(self, command: str, encoding: str = 'utf-8', stdout: bool = False):
@@ -79,13 +88,20 @@ class Channel:
         """
         self.ssh_channel.send(command + '\n')
         while not self.ssh_channel.recv_ready():
+            closed = self.ssh_channel.closed or self.ssh_channel.eof_received
+            if closed and not self.ssh_channel.recv_ready():
+                raise SshException(f"Ssh channel was closed while executing: {command}")
             time.sleep(0.5)
-            pass
-        output = self.ssh_channel.recv(1024).decode(encoding)
-        print(output) if stdout else None
+
+        output = b''
+        while self.ssh_channel.recv_ready():
+            output += self.ssh_channel.recv(1024)
+        print(output.decode(encoding, errors='backslashreplace')) if stdout else None
 
     def close(self):
         """
         Closes the SSH channel.
         """
-        self.ssh_channel.close()
+        if self.ssh_channel:
+            self.ssh_channel.close()
+            self.ssh_channel = None

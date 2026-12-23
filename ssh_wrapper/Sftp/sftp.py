@@ -5,6 +5,8 @@ from functools import wraps
 from os.path import exists, basename
 from posixpath import join
 
+from rich.markup import escape
+
 from ..connection import Connection
 from ..data import ServerData
 from ..logger import log_out
@@ -37,6 +39,7 @@ class Sftp:
     """
     def __init__(self, server_data: ServerData, connection: Connection = None):
         self.connection = connection or Connection(server_data=server_data)
+        self._owns_connection = connection is None
         self.server = server_data
         self.client = None
 
@@ -62,17 +65,23 @@ class Sftp:
         Establishes the SFTP connection.
         If the connection is not yet established, creates it and opens an SFTP client.
         """
-        if not self.connection.connection_check():
-            self.connection.create()
-
-        self.client = self.connection.client.open_sftp()
+        self.connection.create()
+        try:
+            self.client = self.connection.client.open_sftp()
+        except Exception:
+            self.close()
+            raise
 
     def close(self):
         """
-        Closes the SFTP connection.
+        Closes the SFTP connection. An SSH connection passed to the constructor stays open.
         """
         if self.client:
             self.client.close()
+            self.client = None
+
+        if self._owns_connection:
+            self.connection.delete()
 
     @connected_sftp_only
     def upload_file(self, local: str, remote: str, stdout: bool = False):
@@ -88,7 +97,7 @@ class Sftp:
             raise FileNotFoundError(f"|{self.server.custom_name}|{self.server.ip}|Local file does not exist: {local}")
 
         log_out(
-            f'Uploading file: [cyan]{local}[/] to [cyan]{remote}[/]',
+            f'Uploading file: [cyan]{escape(str(local))}[/] to [cyan]{escape(str(remote))}[/]',
             self.server,
             log_type='info',
             stdout=stdout
@@ -105,7 +114,7 @@ class Sftp:
         :param local: The local path where the file or directory will be downloaded.
         :param stdout: Whether to log output to stdout. Defaults to False.
         """
-        if stat.S_ISDIR(self.client.lstat(remote).st_mode):
+        if stat.S_ISDIR(self.client.stat(remote).st_mode):
             return self.download_dir(remote, local, stdout)
         return self.download_file(remote, local, stdout)
 
@@ -113,17 +122,19 @@ class Sftp:
     def download_dir(self, remote: str, local: str, stdout: bool = False):
         """
         Recursively downloads a directory from the SFTP server.
+        Links to files are downloaded as files; links to directories (they can form a loop), broken links
+        and special files are skipped with a warning.
 
         :param remote: The remote path of the directory on the server.
         :param local: The local path where the directory will be downloaded.
         :param stdout: Whether to log output to stdout. Defaults to False.
         :raises SftpExceptions: If the remote object is not a directory.
         """
-        if not stat.S_ISDIR(self.client.lstat(remote).st_mode):
+        if not stat.S_ISDIR(self.client.stat(remote).st_mode):
             raise SftpExceptions(f"|ERROR| Remote object is not a directory: {remote}")
 
         log_out(
-            f'Downloading dir: [cyan]{remote}[/] to [cyan]{local}[/]',
+            f'Downloading dir: [cyan]{escape(str(remote))}[/] to [cyan]{escape(str(local))}[/]',
             self.server,
             log_type='info',
             stdout=stdout
@@ -137,8 +148,16 @@ class Sftp:
 
             if stat.S_ISDIR(entry.st_mode):
                 self.download_dir(remote_filename, local_filename)
-            else:
+            elif stat.S_ISREG(entry.st_mode) or self._is_link_to_file(remote_filename, entry.st_mode):
                 self.download_file(remote_filename, local_filename)
+            else:
+                log_out(f'Skipped, not a file: [cyan]{escape(remote_filename)}[/]', self.server, log_type='warning')
+
+    def _is_link_to_file(self, remote: str, mode: int) -> bool:
+        try:
+            return stat.S_ISLNK(mode) and stat.S_ISREG(self.client.stat(remote).st_mode)
+        except FileNotFoundError:  # only a broken link: a lost connection is an OSError too
+            return False
 
     @connected_sftp_only
     def download_file(self, remote: str, local: str, stdout: bool = False):
@@ -150,11 +169,19 @@ class Sftp:
         :param stdout: Whether to log output to stdout. Defaults to False.
         """
         log_out(
-            f'Downloading file: [cyan]{remote}[/] to [cyan]{local}[/]',
+            f'Downloading file: [cyan]{escape(str(remote))}[/] to [cyan]{escape(str(local))}[/]',
             self.server,
             log_type='info',
             stdout=stdout
         )
 
-        os.makedirs(os.path.dirname(local), exist_ok=True)
-        self.client.get(remotepath=remote, localpath=local)
+        os.makedirs(os.path.dirname(os.path.abspath(local)), exist_ok=True)
+        # A failed download must not leave a cut file that looks like the finished one
+        partial = f'{local}.part'
+        try:
+            self.client.get(remotepath=remote, localpath=partial)
+            os.replace(partial, local)
+        except BaseException:
+            if exists(partial):
+                os.remove(partial)
+            raise

@@ -1,8 +1,12 @@
 # -*- coding: utf-8 -*-
 import time
+
+import paramiko
 from rich.console import Console
 from rich import print
+from rich.markup import escape
 from functools import wraps
+from threading import Thread
 
 from .channel import Channel
 from ..connection import Connection
@@ -80,23 +84,42 @@ class Ssh:
         :param stdout: Whether to print the standard output. Defaults to True.
         :param stderr: Whether to print the standard error. Defaults to True.
         :return: A CommandOutput object containing the command output, standard output, standard error, and exit status.
+        :raises SshException: If the command was not started or the connection was lost before it ended.
         """
-        _stdin, _stdout, _stderr = self.connection.client.exec_command(command)
+        try:
+            _stdin, _stdout, _stderr = self.connection.client.exec_command(command)
+        except (paramiko.SSHException, OSError, EOFError) as e:
+            raise SshException(
+                f'|{self.server.custom_name}|{self.server.ip}| Command is not started: {command}. {e!r}'
+            ) from e
+
+        # Both streams share one window: reading them in turn hangs when the other one fills it (2 MB)
+        errors = []
+        reader = Thread(target=lambda: errors.append(_stderr.read()), daemon=True)
+        reader.start()
+        out = _stdout.read()
+        reader.join()
 
         output = CommandOutput(
-            stdout=_stdout.read().decode(encoding).strip(),
-            stderr=_stderr.read().decode(encoding).strip(),
+            stdout=out.decode(encoding, errors='backslashreplace').strip(),
+            stderr=b''.join(errors).decode(encoding, errors='backslashreplace').strip(),
             exit_code=_stdout.channel.recv_exit_status()
         )
 
-        print(output.stdout) if stdout and output.stdout else None
-        print(output.stderr) if stderr and output.stderr else None
+        # A process killed by a signal has no exit code either, but its server closes the streams first
+        if output.exit_code == -1 and not _stdout.channel.eof_received:
+            raise SshException(
+                f'|{self.server.custom_name}|{self.server.ip}| Connection lost while executing: {command}'
+            )
+
+        print(escape(output.stdout)) if stdout and output.stdout else None
+        print(escape(output.stderr)) if stderr and output.stderr else None
         return output
 
     def wait_execute_service(
             self,
             service_name: str,
-            timeout: int = None,
+            timeout: int | float = None,
             stdout=True,
             status_bar=True,
             interval: int | float = 0.5
@@ -109,22 +132,21 @@ class Ssh:
         :param stdout: Whether to print the service logs to standard output. Defaults to True.
         :param status_bar: Whether to show a status bar while waiting. Defaults to True.
         :param interval: Interval in seconds between status checks. Defaults to 0.5 seconds.
-        :raises SshException: If the waiting time exceeds the specified timeout.
+        :raises SshException: If the waiting time exceeds the specified timeout or systemctl itself fails.
         """
         msg = f"[cyan]|INFO| Waiting for execute {service_name}"
-        is_active_cmd = f'systemctl is-active {service_name}'
 
         status = self.console.status(msg)
         status.start() if status_bar else print(msg)
 
         start_time = time.time()
         try:
-            while self.exec_command(is_active_cmd, stdout=False, stderr=False).stdout == 'active':
-                status.update(f"{msg}\n{self.get_service_log(service_name)}") if status_bar else None
+            while self._service_state(service_name) == 'active':
+                status.update(f"{msg}\n{escape(self.get_service_log(service_name))}") if status_bar else None
                 time.sleep(interval)
 
-                if isinstance(timeout, int) and (time.time() - start_time) >= timeout:
-                    raise SshException(f'[bold red]|WARNING| The service {service_name} waiting time has expired.')
+                if timeout is not None and (time.time() - start_time) >= timeout:
+                    raise SshException(f'The service {service_name} waiting time has expired.')
 
         finally:
             if status_bar:
@@ -132,8 +154,14 @@ class Ssh:
 
             print(
                 f"[blue]{'-' * 90}\n|INFO| Service {service_name} log:\n"
-                f"{'-' * 90}\n\n{self.get_service_log(service_name, 1000)}\n{'-' * 90}"
+                f"{'-' * 90}\n\n{escape(self.get_service_log(service_name, 1000))}\n{'-' * 90}"
             ) if stdout else None
+
+    def _service_state(self, service_name: str) -> str:
+        output = self.exec_command(f'systemctl is-active {service_name}', stdout=False, stderr=False)
+        if not output.stdout:  # an overloaded machine: the state is unknown, it does not mean that the service ended
+            raise SshException(f'The state of the service {service_name} is unknown: {output.stderr}')
+        return output.stdout
 
     def get_service_log(self, service_name: str, line_num: str | int = 20) -> str:
         """
