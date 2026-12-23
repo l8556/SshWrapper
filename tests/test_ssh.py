@@ -8,6 +8,10 @@ import pytest
 from ssh_wrapper import Ssh, SshException
 
 
+# Tags, an emoji code, backslashes: rich changes all of them in a markup string
+TEXT = r'[/usr/bin] [red]text[/red] file.js:100:5 \[0-9] C:\dir' + '\\'
+
+
 @pytest.fixture
 def ssh(server, server_data):
     with Ssh(server_data) as ssh:
@@ -38,10 +42,10 @@ def test_large_stderr_does_not_block(server, ssh):
     assert (len(output.stdout), len(output.stderr), output.exit_code) == (size, size, 0)
 
 
-def test_output_with_brackets_is_printed_as_is(server, ssh, capsys):
-    server.commands['cmd'] = (b'[/usr/bin] [red]text[/red]', b'', 0)
+def test_output_is_printed_as_is(server, ssh, capsys):
+    server.commands['cmd'] = (TEXT.encode(), TEXT.encode(), 0)
     ssh.exec_command('cmd')
-    assert capsys.readouterr().out == '[/usr/bin] [red]text[/red]\n'
+    assert capsys.readouterr().out == f'{TEXT}\n' * 2
 
 
 def test_undecodable_output(server, ssh):
@@ -83,7 +87,7 @@ def test_exec_command_without_connection(server_data):
         Ssh(server_data).exec_command('ls')
 
 
-def _service(server, states, log=b'[/etc] log'):
+def _service(server, states, log=TEXT.encode()):
     states = iter(states)
     server.commands['systemctl is-active my.service'] = lambda channel: server.run(channel, next(states))
     server.commands.update(active=(b'active\n', b'', 0), inactive=(b'inactive\n', b'', 3))
@@ -92,10 +96,13 @@ def _service(server, states, log=b'[/etc] log'):
 
 
 @pytest.mark.parametrize('status_bar', [True, False])
-def test_wait_execute_service(server, ssh, capsys, status_bar):
+def test_wait_execute_service(server, ssh, capsys, monkeypatch, status_bar):
+    updates = []
+    monkeypatch.setattr('rich.status.Status.update', lambda _, text: updates.append(str(text)))
     _service(server, ['active', 'active', 'inactive'])
     ssh.wait_execute_service('my.service', status_bar=status_bar, interval=0.01)
-    assert '[/etc] log' in capsys.readouterr().out
+    assert TEXT in capsys.readouterr().out
+    assert [TEXT in update for update in updates] == [True, True] * status_bar
 
 
 @pytest.mark.parametrize('timeout', [1, 0.2])

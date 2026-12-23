@@ -4,7 +4,7 @@ import time
 import paramiko
 from rich.console import Console
 from rich import print
-from rich.markup import escape
+from rich.text import Text
 from functools import wraps
 from threading import Thread
 
@@ -115,8 +115,8 @@ class Ssh:
                 f'|{self.server.custom_name}|{self.server.ip}| Connection lost while executing: {command}'
             )
 
-        print(escape(output.stdout)) if stdout and output.stdout else None
-        print(escape(output.stderr)) if stderr and output.stderr else None
+        self.console.print(output.stdout, markup=False, emoji=False) if stdout and output.stdout else None
+        self.console.print(output.stderr, markup=False, emoji=False) if stderr and output.stderr else None
         return output
 
     def wait_execute_service(
@@ -145,7 +145,9 @@ class Ssh:
         start_time = time.time()
         try:
             while self._service_state(service_name) == 'active':
-                status.update(f"{msg}\n{escape(self.get_service_log(service_name))}") if status_bar else None
+                if status_bar:
+                    log = self.get_service_log(service_name)
+                    status.update(Text.from_markup(msg).append(f"\n{log}", style='cyan'))
                 time.sleep(interval)
 
                 if timeout is not None and (time.time() - start_time) >= timeout:
@@ -155,9 +157,10 @@ class Ssh:
             if status_bar:
                 status.stop()
 
-            print(
-                f"[blue]{'-' * 90}\n|INFO| Service {service_name} log:\n"
-                f"{'-' * 90}\n\n{escape(self.get_service_log(service_name, 1000))}\n{'-' * 90}"
+            self.console.print(
+                f"{'-' * 90}\n|INFO| Service {service_name} log:\n"
+                f"{'-' * 90}\n\n{self.get_service_log(service_name, 1000)}\n{'-' * 90}",
+                style='blue', markup=False, emoji=False
             ) if stdout and self.connection.connection_check() else None
 
     def _service_state(self, service_name: str) -> str:
